@@ -112,6 +112,11 @@ const message = (err: unknown) =>
     ? 'No se pudo conectar con Pliego. Abre de nuevo el programa.'
     : (err as Error).message
 const basename = (name: string) => name.replace(/\.pdf$/i, '')
+const previewToken =
+  typeof window === 'undefined'
+    ? ''
+    : new URLSearchParams(window.location.search).get('previewToken') || ''
+const previewMode = Boolean(previewToken)
 function App() {
   const [format, setFormat] = useState<ExportKind>('png')
   const [wordView, setWordView] = useState('editable')
@@ -146,6 +151,7 @@ function App() {
     [right, setRight] = useState(innerWidth > 860)
   const [menu, setMenu] = useState(''),
     [modal, setModal] = useState<Modal>()
+  const [pendingPreviewSave, setPendingPreviewSave] = useState(false)
   const [busy, setBusy] = useState('Abriendo documento…'),
     [toast, setToast] = useState('')
   const [dirty, setDirty] = useState(false),
@@ -537,8 +543,30 @@ function App() {
       setBusy('')
     }
   }
+  async function loadPreview() {
+    setBusy('Abriendo boletín…')
+    try {
+      const res = await fetch('/api/preview/pdf?token=' + encodeURIComponent(previewToken), {
+        headers: { 'X-Pliego': '1', 'X-Preview-Token': previewToken },
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.error || 'No se pudo abrir el boletín en el editor.')
+      }
+      const blob = await res.blob()
+      await load(new File([blob], 'boletin.pdf', { type: 'application/pdf' }))
+    } catch (error) {
+      setBusy('')
+      fail(error)
+    }
+  }
   function requestOpen(src: Source) {
     setMenu('')
+    if (previewMode) {
+      notify('Estás editando una vista previa. Guarda los cambios y cerrá esta pestaña para abrir otro boletín desde la plataforma.')
+      return
+    }
     if (dirty) {
       source.current = src
       setModal('discard')
@@ -635,6 +663,51 @@ function App() {
       notify('Descarga preparada · ' + name)
     } catch (e) {
       fail(e)
+    } finally {
+      setBusy('')
+    }
+  }
+  async function savePreview(confirmed = false) {
+    if (!doc || busy || !previewToken) return
+    setMenu('')
+    setEditing(false)
+    if (!confirmed) {
+      const warnings = pages
+        .map((page, idx) => (page.blocks.some((o) => issue(page, o)) ? idx + 1 : null))
+        .filter(Boolean)
+      if (warnings.length) {
+        setError(
+          'Hay cuadros que se superponen o salen del papel en las páginas ' +
+            warnings.join(', ') +
+            '. Puedes revisarlos en Vista previa antes de guardar.',
+        )
+        setPendingPreviewSave(true)
+        setModal('warning')
+        return
+      }
+    }
+    setPendingPreviewSave(false)
+    setModal(undefined)
+    setBusy('Guardando en la vista previa…')
+    try {
+      const blob = await (
+        await api('export', { key: doc.key, pages: pages.map((page) => spec(page)) })
+      ).blob()
+      const res = await fetch('/api/preview/save?token=' + encodeURIComponent(previewToken), {
+        method: 'POST',
+        headers: {
+          'X-Pliego': '1',
+          'X-Preview-Token': previewToken,
+          'Content-Type': 'application/pdf',
+        },
+        body: blob,
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'No se pudo guardar la vista previa.')
+      setDirty(false)
+      notify('Cambios guardados en la vista previa. Ya puedes confirmar la carga desde la plataforma.')
+    } catch (error) {
+      fail(error)
     } finally {
       setBusy('')
     }
@@ -841,6 +914,10 @@ function App() {
     setMenu('')
   }
   useEffect(() => {
+    if (previewToken) {
+      void loadPreview()
+      return
+    }
     load(new URLSearchParams(location.search).get('ejemplo') === 'estructura' ? 'structure' : 'demo')
   }, [])
   useEffect(() => {
@@ -905,7 +982,10 @@ function App() {
     const key = (e: KeyboardEvent) => {
       if (tools || structure) return
       if (modal) {
-        if (e.key === 'Escape') setModal(undefined)
+        if (e.key === 'Escape') {
+          setPendingPreviewSave(false)
+          setModal(undefined)
+        }
         return
       }
       if (!doc || busy) return
@@ -921,11 +1001,16 @@ function App() {
       }
       if (ctrl && k === 's') {
         e.preventDefault()
-        download(e.shiftKey)
+        if (previewMode) void savePreview(e.shiftKey)
+        else download(e.shiftKey)
         return
       }
       if (ctrl && k === 'o') {
         e.preventDefault()
+        if (previewMode) {
+          notify('Estás editando una vista previa. Guarda los cambios y cerrá esta pestaña.')
+          return
+        }
         file.current?.click()
         return
       }
@@ -1000,17 +1085,21 @@ function App() {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   })
+  const closeModal = () => {
+    setPendingPreviewSave(false)
+    setModal(undefined)
+  }
   const dialog = (children: ReactNode) => (
     <div
       className="shade"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setModal(undefined)
+        if (e.target === e.currentTarget) closeModal()
       }}
     >
       <div className="dialog" role="dialog" aria-modal="true">
         <div className="dialogTitle">
           {modal && labels[modal]}
-          <button title="Cerrar" onClick={() => setModal(undefined)}>
+          <button title="Cerrar" onClick={closeModal}>
             <X />
           </button>
         </div>
@@ -1019,7 +1108,7 @@ function App() {
     </div>
   )
   const cancel = (
-    <button type="button" className="outline" onClick={() => setModal(undefined)}>
+    <button type="button" className="outline" onClick={closeModal}>
       Cancelar
     </button>
   )
@@ -1103,19 +1192,23 @@ function App() {
                     <PenLine />
                     Cambiar nombre
                   </button>
-                  <button onClick={() => requestOpen('blank')}>
-                    <FilePlus2 />
-                    Nuevo PDF en blanco
-                  </button>
-                  <button onClick={() => requestOpen('demo')}>
-                    <BookOpen />
-                    Abrir ejemplo
-                  </button>
-                  <button onClick={() => requestOpen('structure')}>
-                    <PanelsTopLeft />
-                    Ejemplo de estructura
-                  </button>
-                  <hr />
+                  {!previewMode && (
+                    <>
+                      <button onClick={() => requestOpen('blank')}>
+                        <FilePlus2 />
+                        Nuevo PDF en blanco
+                      </button>
+                      <button onClick={() => requestOpen('demo')}>
+                        <BookOpen />
+                        Abrir ejemplo
+                      </button>
+                      <button onClick={() => requestOpen('structure')}>
+                        <PanelsTopLeft />
+                        Ejemplo de estructura
+                      </button>
+                      <hr />
+                    </>
+                  )}
                   <button onClick={() => download(true)}>
                     <Save />
                     Guardar proyecto
@@ -1132,6 +1225,11 @@ function App() {
                 </div>
               )}
             </div>
+            {previewMode && (
+              <span className="previewBadge" title="Cambios sin guardar se pierden al cerrar">
+                Vista previa · guardá para conservar los cambios
+              </span>
+            )}
             <div className="grow" />
             <button
               className="aiLaunch"
@@ -1159,18 +1257,24 @@ function App() {
                 </>
               )}
             </button>
-            <button
-              className="outline open"
-              title="Abrir PDF o proyecto (Ctrl+O)"
-              onClick={() => file.current?.click()}
-            >
-              <FolderOpen />
-              <span>Abrir PDF</span>
-            </button>
+            {!previewMode && (
+              <button
+                className="outline open"
+                title="Abrir PDF o proyecto (Ctrl+O)"
+                onClick={() => file.current?.click()}
+              >
+                <FolderOpen />
+                <span>Abrir PDF</span>
+              </button>
+            )}
             <div className="popover export">
-              <button className="primary" title="Exportar PDF (Ctrl+S)" onClick={() => download()}>
-                <Download />
-                <span>Exportar PDF</span>
+              <button
+                className="primary"
+                title={previewMode ? 'Guardar en la vista previa (Ctrl+S)' : 'Exportar PDF (Ctrl+S)'}
+                onClick={() => previewMode ? void savePreview() : download()}
+              >
+                {previewMode ? <Save /> : <Download />}
+                <span>{previewMode ? 'Guardar en preview' : 'Exportar PDF'}</span>
               </button>
               <button className="primary" title="Otras opciones de guardado" onClick={() => toggle('save')}>
                 <ChevronDown />
@@ -1950,8 +2054,16 @@ function App() {
                   {modal === 'warning' ? (
                     <>
                       {cancel}
-                      <button className="primary" onClick={() => download(false, true)}>
-                        Exportar de todos modos
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          const guardarPreview = pendingPreviewSave
+                          setPendingPreviewSave(false)
+                          if (guardarPreview) void savePreview(true)
+                          else void download(false, true)
+                        }}
+                      >
+                        {pendingPreviewSave ? 'Guardar de todos modos' : 'Exportar de todos modos'}
                       </button>
                     </>
                   ) : (

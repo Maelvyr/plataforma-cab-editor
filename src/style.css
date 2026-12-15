@@ -196,6 +196,19 @@ header > .separator {
 .filename {
   min-width: 0;
 }
+.previewBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #eef4ff;
+  border: 1px solid #d7e3ff;
+  color: #2552b8;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .filename button span {
   display: block;
   overflow: hidden;

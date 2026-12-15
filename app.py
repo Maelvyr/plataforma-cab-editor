@@ -1,6 +1,8 @@
 """Local-only PDF workspace. The browser sends edits, never a filesystem path."""
 import argparse
 import base64
+import hashlib
+import hmac
 import io
 import json
 import math
@@ -11,6 +13,9 @@ import secrets
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import webbrowser
 from dataclasses import dataclass, field
 
@@ -30,10 +35,85 @@ import embedded
 import conversions
 
 ROOT = Path(__file__).resolve().parent
+HOSTS_PERMITIDOS = [
+    host.strip()
+    for host in os.environ.get("PLIEGO_TRUSTED_HOSTS", "127.0.0.1,localhost").split(",")
+    if host.strip()
+]
 app = Flask(__name__, static_folder=None)
-app.config.update(MAX_CONTENT_LENGTH=180 * 1024**2, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
+app.config.update(MAX_CONTENT_LENGTH=180 * 1024**2, TRUSTED_HOSTS=HOSTS_PERMITIDOS)
 LOCK = threading.RLock()
 last_seen = time.monotonic()
+PREVIEW_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _preview_token_valido(token):
+    """Valida el token HMAC emitido por la plataforma C-A-B."""
+    if not token:
+        return None
+    secret = os.environ.get("BOLETINES_EDITOR_TOKEN_SECRET", "")
+    if not secret:
+        return None
+    try:
+        codificado, firma = token.split(".", 1)
+        esperada = hmac.new(secret.encode(), codificado.encode(), hashlib.sha256).digest()
+        recibida = base64.urlsafe_b64decode(firma + "=" * ((4 - len(firma) % 4) % 4))
+        if not hmac.compare_digest(esperada, recibida):
+            return None
+        payload = json.loads(
+            base64.urlsafe_b64decode(codificado + "=" * ((4 - len(codificado) % 4) % 4))
+        )
+        clave = payload.get("key")
+        api = payload.get("api")
+        exp = payload.get("exp")
+        if not isinstance(clave, str) or not re.fullmatch(r"previews/[a-f0-9-]+\.pdf", clave, re.I):
+            return None
+        if not isinstance(api, str) or not re.match(r"https?://", api):
+            return None
+        if not isinstance(exp, (int, float)) or exp <= time.time() * 1000:
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def _token_de_request():
+    return request.args.get("token") or request.headers.get("X-Preview-Token", "")
+
+
+def _url_plataforma(payload, url):
+    base = payload["api"].rstrip("/")
+    return base + url + "?token=" + urllib.parse.quote(request.args.get("token", ""), safe="")
+
+
+def _respuesta_plataforma(method, payload, path, data=None, content_type=None, timeout=45):
+    # La API de preview de la plataforma está protegida contra CSRF de navegador.
+    # Esta llamada es servidor-a-servidor y se autentica con el token firmado;
+    # enviamos los headers de mismo origen que exige su middleware.
+    origen = payload["api"].rstrip("/")
+    headers = {
+        "Accept": "application/pdf, application/json",
+        "Origin": origen,
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-Mode": "cors",
+    }
+    if content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(
+        _url_plataforma(payload, path), data=data, method=method, headers=headers
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return res.status, res.read(), res.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as exc:
+        cuerpo = exc.read()
+        try:
+            mensaje = json.loads(cuerpo).get("error")
+        except Exception:
+            mensaje = None
+        return exc.code, cuerpo, mensaje
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 502, b"", "No se pudo conectar con la plataforma."
 
 
 @dataclass
@@ -68,10 +148,14 @@ documents: dict[str, Document] = {}
 def guard():
     global last_seen
     if request.path.startswith("/api/"):
+        origen = request.headers.get("Origin")
         if (request.headers.get("X-Pliego") != "1" or
                 request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none") or
-                request.headers.get("Origin", request.host_url[:-1]) != request.host_url[:-1]):
+                (origen and urllib.parse.urlparse(origen).netloc != request.host)):
             abort(403, "Solicitud externa bloqueada.")
+        if os.environ.get("PLIEGO_PREVIEW_ONLY") == "1":
+            if not _preview_token_valido(_token_de_request()):
+                abort(403, "Se requiere un token de vista previa válido.")
         last_seen = time.monotonic()
 
 
@@ -109,6 +193,50 @@ def index():
 @app.get("/assets/<path:name>")
 def static_asset(name):
     return send_from_directory(ROOT / "web" / "assets", name)
+
+
+@app.get("/healthz")
+def health():
+    return jsonify(status="ok")
+
+
+@app.get("/api/preview/pdf")
+def preview_pdf():
+    payload = _preview_token_valido(_token_de_request())
+    if not payload:
+        abort(401, "Token de vista previa inválido o vencido.")
+    status, data, detail = _respuesta_plataforma(
+        "GET", payload, "/api/documentos/bulk/editor/preview"
+    )
+    if status != 200:
+        abort(status if status in (401, 404) else 502,
+              detail if isinstance(detail, str) and detail else "No se pudo abrir el PDF de la vista previa.")
+    if b"%PDF-" not in data[:1024]:
+        abort(502, "La plataforma no devolvió un PDF válido.")
+    return Response(data, mimetype="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/preview/save")
+def preview_save():
+    payload = _preview_token_valido(_token_de_request())
+    if not payload:
+        abort(401, "Token de vista previa inválido o vencido.")
+    data = request.get_data(cache=False)
+    if not data or len(data) > PREVIEW_MAX_BYTES:
+        abort(413, "El PDF es inválido o demasiado grande.")
+    if b"%PDF-" not in data[:1024]:
+        abort(422, "El archivo editado no es un PDF válido.")
+    status, cuerpo, detail = _respuesta_plataforma(
+        "PUT", payload, "/api/documentos/bulk/editor/preview",
+        data=data, content_type="application/pdf",
+    )
+    if status != 200:
+        abort(status if status in (401, 404) else 502,
+              detail if isinstance(detail, str) and detail else "No se pudo guardar en la vista previa.")
+    try:
+        return jsonify(json.loads(cuerpo or b"{}"))
+    except Exception:
+        return jsonify(ok=True)
 
 
 def public(blocks):
@@ -508,15 +636,16 @@ def main():
     from waitress import create_server
     parser = argparse.ArgumentParser(description="Pliego · Editor de PDF local")
     parser.add_argument("--port", type=int, default=5193 if getattr(sys, "frozen", False) else 5186)
+    parser.add_argument("--host", default=os.environ.get("PLIEGO_HOST", "127.0.0.1"))
     parser.add_argument("--server", action="store_true", help="Solo servidor para desarrollo")
     args = parser.parse_args()
     try:
-        server = create_server(app, host="127.0.0.1", port=args.port, threads=4)
+        server = create_server(app, host=args.host, port=args.port, threads=4)
     except OSError:
         if args.server:
             raise
-        server = create_server(app, host="127.0.0.1", port=0, threads=4)
-    url = f"http://127.0.0.1:{server.effective_port}/"
+        server = create_server(app, host=args.host, port=0, threads=4)
+    url = f"http://{args.host if args.host != '0.0.0.0' else '127.0.0.1'}:{server.effective_port}/"
     if not args.server:
         def monitor():
             while True:

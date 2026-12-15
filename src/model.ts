@@ -265,9 +265,17 @@ export class ApiError extends Error {
 }
 export async function api(path: string, payload: object, signal?: AbortSignal) {
   const multi = payload instanceof FormData
+  const previewToken =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('previewToken') || ''
+      : ''
   const res = await fetch('/api/' + path, {
     method: 'POST',
-    headers: multi ? { 'X-Pliego': '1' } : { 'X-Pliego': '1', 'Content-Type': 'application/json' },
+    headers: {
+      'X-Pliego': '1',
+      ...(previewToken ? { 'X-Preview-Token': previewToken } : {}),
+      ...(multi ? {} : { 'Content-Type': 'application/json' }),
+    },
     body: multi ? payload : JSON.stringify(payload),
     signal,
   })
