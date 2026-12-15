@@ -1,0 +1,10 @@
+.git
+.gitignore
+node_modules
+.venv
+web
+tmp
+tests
+capturas
+__pycache__
+*.pyc
