@@ -12,10 +12,17 @@ from unittest.mock import patch
 import app as editor
 
 
-def _token(key="previews/abc-123.pdf", api="https://app.example", secret="secreto-editor", exp=None):
+def _token(
+    key="previews/abc-123.pdf",
+    get_url="https://r2.example/get",
+    put_url="https://r2.example/put",
+    secret="secreto-editor",
+    exp=None,
+):
     payload = {
         "key": key,
-        "api": api,
+        "getUrl": get_url,
+        "putUrl": put_url,
         "exp": exp if exp is not None else int(time.time() * 1000) + 60_000,
     }
     codificado = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
@@ -59,12 +66,13 @@ class PreviewTests(unittest.TestCase):
         valido = _token()
         payload = editor._preview_token_valido(valido)
         self.assertEqual(payload["key"], "previews/abc-123.pdf")
-        self.assertEqual(payload["api"], "https://app.example")
+        self.assertEqual(payload["getUrl"], "https://r2.example/get")
         self.assertIsNone(editor._preview_token_valido(valido + "x"))
         self.assertIsNone(editor._preview_token_valido(_token(exp=int(time.time() * 1000) - 1)))
         self.assertIsNone(editor._preview_token_valido(_token(key="documentos/x.pdf")))
+        self.assertIsNone(editor._preview_token_valido(_token(get_url="ftp://r2.example/get")))
 
-    def test_sirve_el_pdf_desde_la_plataforma(self):
+    def test_sirve_el_pdf_desde_la_url_firmada(self):
         token = _token()
         with patch.object(editor.urllib.request, "urlopen") as urlopen:
             urlopen.return_value.__enter__.return_value = FakeResponse(b"%PDF-1.4 prueba")
@@ -75,12 +83,12 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.mimetype, "application/pdf")
         self.assertEqual(res.data, b"%PDF-1.4 prueba")
-        url = urlopen.call_args.args[0].full_url
-        self.assertTrue(url.startswith("https://app.example/api/documentos/bulk/editor/preview?token="))
+        self.assertEqual(urlopen.call_args.args[0], "https://r2.example/get")
 
-    def test_guarda_el_pdf_editado_en_la_plataforma(self):
+    def test_guarda_el_pdf_editado_en_la_url_firmada(self):
         token = _token()
-        with patch.object(editor, "_respuesta_plataforma", return_value=(200, b'{"ok": true}', "application/json")) as platform:
+        with patch.object(editor.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = FakeResponse(b"{}", 200, "application/json")
             res = self.client.post(
                 f"/api/preview/save?token={token}",
                 headers=self.headers,
@@ -88,9 +96,11 @@ class PreviewTests(unittest.TestCase):
                 content_type="application/pdf",
             )
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.get_json(), {"ok": True})
-        self.assertEqual(platform.call_args.args[0], "PUT")
-        self.assertEqual(platform.call_args.kwargs["data"], b"%PDF-1.4 editado")
+        self.assertEqual(res.get_json(), {"ok": True, "key": "previews/abc-123.pdf"})
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "https://r2.example/put")
+        self.assertEqual(req.get_method(), "PUT")
+        self.assertEqual(req.data, b"%PDF-1.4 editado")
 
     def test_rechaza_tokens_ausentes_y_pdfs_invalidos(self):
         self.assertEqual(

@@ -64,11 +64,14 @@ def _preview_token_valido(token):
             base64.urlsafe_b64decode(codificado + "=" * ((4 - len(codificado) % 4) % 4))
         )
         clave = payload.get("key")
-        api = payload.get("api")
+        get_url = payload.get("getUrl")
+        put_url = payload.get("putUrl")
         exp = payload.get("exp")
         if not isinstance(clave, str) or not re.fullmatch(r"previews/[a-f0-9-]+\.pdf", clave, re.I):
             return None
-        if not isinstance(api, str) or not re.match(r"https?://", api):
+        if not isinstance(get_url, str) or not re.match(r"https?://", get_url):
+            return None
+        if not isinstance(put_url, str) or not re.match(r"https?://", put_url):
             return None
         if not isinstance(exp, (int, float)) or exp <= time.time() * 1000:
             return None
@@ -79,41 +82,6 @@ def _preview_token_valido(token):
 
 def _token_de_request():
     return request.args.get("token") or request.headers.get("X-Preview-Token", "")
-
-
-def _url_plataforma(payload, url):
-    base = payload["api"].rstrip("/")
-    return base + url + "?token=" + urllib.parse.quote(request.args.get("token", ""), safe="")
-
-
-def _respuesta_plataforma(method, payload, path, data=None, content_type=None, timeout=45):
-    # La API de preview de la plataforma está protegida contra CSRF de navegador.
-    # Esta llamada es servidor-a-servidor y se autentica con el token firmado;
-    # enviamos los headers de mismo origen que exige su middleware.
-    origen = payload["api"].rstrip("/")
-    headers = {
-        "Accept": "application/pdf, application/json",
-        "Origin": origen,
-        "Sec-Fetch-Site": "same-origin",
-        "Sec-Fetch-Mode": "cors",
-    }
-    if content_type:
-        headers["Content-Type"] = content_type
-    req = urllib.request.Request(
-        _url_plataforma(payload, path), data=data, method=method, headers=headers
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
-            return res.status, res.read(), res.headers.get("Content-Type", "")
-    except urllib.error.HTTPError as exc:
-        cuerpo = exc.read()
-        try:
-            mensaje = json.loads(cuerpo).get("error")
-        except Exception:
-            mensaje = None
-        return exc.code, cuerpo, mensaje
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return 502, b"", "No se pudo conectar con la plataforma."
 
 
 @dataclass
@@ -205,14 +173,13 @@ def preview_pdf():
     payload = _preview_token_valido(_token_de_request())
     if not payload:
         abort(401, "Token de vista previa inválido o vencido.")
-    status, data, detail = _respuesta_plataforma(
-        "GET", payload, "/api/documentos/bulk/editor/preview"
-    )
-    if status != 200:
-        abort(status if status in (401, 404) else 502,
-              detail if isinstance(detail, str) and detail else "No se pudo abrir el PDF de la vista previa.")
+    try:
+        with urllib.request.urlopen(payload["getUrl"], timeout=45) as res:
+            data = res.read()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+        abort(502, "No se pudo abrir el PDF de la vista previa.")
     if b"%PDF-" not in data[:1024]:
-        abort(502, "La plataforma no devolvió un PDF válido.")
+        abort(502, "La vista previa no devolvió un PDF válido.")
     return Response(data, mimetype="application/pdf", headers={"Cache-Control": "no-store"})
 
 
@@ -226,17 +193,20 @@ def preview_save():
         abort(413, "El PDF es inválido o demasiado grande.")
     if b"%PDF-" not in data[:1024]:
         abort(422, "El archivo editado no es un PDF válido.")
-    status, cuerpo, detail = _respuesta_plataforma(
-        "PUT", payload, "/api/documentos/bulk/editor/preview",
-        data=data, content_type="application/pdf",
+    req = urllib.request.Request(
+        payload["putUrl"],
+        data=data,
+        method="PUT",
+        headers={"Content-Type": "application/pdf"},
     )
-    if status != 200:
-        abort(status if status in (401, 404) else 502,
-              detail if isinstance(detail, str) and detail else "No se pudo guardar en la vista previa.")
     try:
-        return jsonify(json.loads(cuerpo or b"{}"))
-    except Exception:
-        return jsonify(ok=True)
+        with urllib.request.urlopen(req, timeout=45) as res:
+            res.read()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        error = getattr(exc, "code", None)
+        abort(401 if error in (401, 403) else 502,
+              "No se pudo guardar la versión editada en la vista previa.")
+    return jsonify(ok=True, key=payload["key"])
 
 
 def public(blocks):
