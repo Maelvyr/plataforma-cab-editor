@@ -1,5 +1,17 @@
 # Pliego 3.2.1 · Editor de PDF para Windows
 
+
+> **Instancia de la Plataforma C-A-B.** Este repositorio es un fork público de
+> [jceronch1/editor-pdf](https://github.com/jceronch1/editor-pdf) (Pliego 3.2.1,
+> licencia MIT) para usarlo como editor de boletines desde la plataforma.
+> El código de esta instancia es público para cumplir con las obligaciones de
+> código fuente derivadas de PyMuPDF (AGPL o licencia comercial).
+>
+> El flujo integrado abre un PDF de vista previa con un token temporal firmado
+> por la plataforma, permite editarlo y guardar la versión en el mismo preview
+> (sin publicarla en `documentos`). Ver [Integración con la plataforma](#integración-con-la-plataforma).
+
+
 Edita texto e imágenes, organiza páginas, rellena formularios y exporta a PDF, Word, Excel, PNG, JPG o texto. Pliego abre en el navegador y procesa el PDF en tu equipo. Incluye dos documentos de ejemplo y OCR en español e inglés.
 
 ![Pliego 3.2.1 con una imagen seleccionada y la barra de herramientas visible](capturas/Imagenes.png)
@@ -87,3 +99,53 @@ El [manual completo](docs/MANUAL.md) cubre atajos, columnas, pruebas y configura
 ## Licencias
 
 El repositorio conserva su [licencia MIT](LICENSE). PyMuPDF, el motor PDF, se ofrece bajo AGPL o licencia comercial. Si distribuyes un ejecutable que lo incorpora, revisa las condiciones aplicables. Los datos de OCR conservan su [licencia Apache 2.0](assets/ocr/LICENSE). [Licencia de PyMuPDF](https://pymupdf.readthedocs.io/en/latest/about.html)
+
+
+## Integración con la plataforma
+
+Este fork agrega un modo de edición para la carga masiva de boletines de la
+Plataforma C-A-B:
+
+- La plataforma abre el editor en una pestaña nueva con un `previewToken`
+  firmado (HMAC) que incluye la clave del preview y la URL de la API.
+- El frontend pide el PDF a `/api/preview/pdf` y el backend lo solicita a la
+  plataforma; el PDF nunca se expone sin token.
+- El botón **Guardar en preview** (o Ctrl+S) reemplaza la versión editada del
+  mismo objeto de preview. No se escribe en
+  la tabla `documentos` hasta que la directiva confirme la carga en la
+  plataforma.
+- `PLIEGO_PREVIEW_ONLY=1` obliga a que todas las APIs del editor requieran un
+  token de preview válido. El editor también funciona como app local si esa
+  variable no está definida.
+
+Variables del servicio:
+
+```env
+BOLETINES_EDITOR_TOKEN_SECRET=<mismo secreto que la plataforma>
+PLIEGO_PREVIEW_ONLY=1
+PLIEGO_TRUSTED_HOSTS=plataforma-cab-editor.onrender.com,127.0.0.1,localhost
+```
+
+El despliegue incluido es un contenedor Docker:
+
+```bash
+docker build -t plataforma-cab-editor .
+docker run --rm -p 10000:10000 \
+  -e PORT=10000 \
+  -e BOLETINES_EDITOR_TOKEN_SECRET=<secreto> \
+  -e PLIEGO_PREVIEW_ONLY=1 \
+  -e PLIEGO_TRUSTED_HOSTS=127.0.0.1,localhost \
+  plataforma-cab-editor
+```
+
+`/healthz` responde `{"status":"ok"}`.
+
+### Pruebas del editor
+
+```bash
+python -m unittest discover -s tests -v
+npm ci
+npm run build
+```
+
+Las pruebas nuevas de la integración están en `tests/test_preview.py`.
