@@ -107,13 +107,12 @@ Este fork agrega un modo de edición para la carga masiva de boletines de la
 Plataforma C-A-B:
 
 - La plataforma abre el editor en una pestaña nueva con un `previewToken`
-  firmado (HMAC) que incluye la clave del preview y la URL de la API.
-- El frontend pide el PDF a `/api/preview/pdf` y el backend lo solicita a la
-  plataforma; el PDF nunca se expone sin token.
-- El botón **Guardar en preview** (o Ctrl+S) reemplaza la versión editada del
-  mismo objeto de preview. No se escribe en
-  la tabla `documentos` hasta que la directiva confirme la carga en la
-  plataforma.
+  firmado (HMAC) que incluye la clave del preview y URLs firmadas de Cloudflare
+  R2 para leer y reemplazar el PDF. El PDF nunca se expone sin token.
+- El frontend pide el PDF a `/api/preview/pdf` y el backend valida el token y lo
+  descarga de R2. **Guardar en preview** (Ctrl+S) sube el PDF editado a la URL
+  firmada de escritura del mismo objeto de preview. No se escribe en la tabla
+  `documentos` hasta que la directiva confirme la carga en la plataforma.
 - `PLIEGO_PREVIEW_ONLY=1` obliga a que todas las APIs del editor requieran un
   token de preview válido. El editor también funciona como app local si esa
   variable no está definida.
