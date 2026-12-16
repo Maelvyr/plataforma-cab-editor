@@ -67,7 +67,16 @@ def _preview_token_valido(token):
         get_url = payload.get("getUrl")
         put_url = payload.get("putUrl")
         exp = payload.get("exp")
-        if not isinstance(clave, str) or not re.fullmatch(r"previews/[a-f0-9-]+\.pdf", clave, re.I):
+        # La firma HMAC es la autoridad. Se aceptan tanto las claves de las
+        # vistas previas como las de documentos finales (incluidas las claves
+        # planas heredadas), pero solo si son claves PDF razonables.
+        if (
+            not isinstance(clave, str)
+            or not clave
+            or clave.startswith("/")
+            or ".." in clave
+            or not clave.lower().endswith(".pdf")
+        ):
             return None
         if not isinstance(get_url, str) or not re.match(r"https?://", get_url):
             return None
