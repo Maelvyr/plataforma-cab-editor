@@ -117,6 +117,10 @@ const previewToken =
     ? ''
     : new URLSearchParams(window.location.search).get('previewToken') || ''
 const previewMode = Boolean(previewToken)
+const documentMode =
+  previewMode &&
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('modo') === 'documento'
 function App() {
   const [format, setFormat] = useState<ExportKind>('png')
   const [wordView, setWordView] = useState('editable')
@@ -564,7 +568,11 @@ function App() {
   function requestOpen(src: Source) {
     setMenu('')
     if (previewMode) {
-      notify('Estás editando una vista previa. Guarda los cambios y cerrá esta pestaña para abrir otro boletín desde la plataforma.')
+      notify(
+        documentMode
+          ? 'Estás editando un documento. Guarda los cambios y cerrá esta pestaña para abrir otro documento desde la plataforma.'
+          : 'Estás editando una vista previa. Guarda los cambios y cerrá esta pestaña para abrir otro boletín desde la plataforma.',
+      )
       return
     }
     if (dirty) {
@@ -688,7 +696,7 @@ function App() {
     }
     setPendingPreviewSave(false)
     setModal(undefined)
-    setBusy('Guardando en la vista previa…')
+    setBusy(documentMode ? 'Guardando el documento…' : 'Guardando en la vista previa…')
     try {
       const blob = await (
         await api('export', { key: doc.key, pages: pages.map((page) => spec(page)) })
@@ -703,9 +711,16 @@ function App() {
         body: blob,
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || 'No se pudo guardar la vista previa.')
+      if (!res.ok)
+        throw new Error(
+          data.error || (documentMode ? 'No se pudo guardar el documento.' : 'No se pudo guardar la vista previa.'),
+        )
       setDirty(false)
-      notify('Cambios guardados en la vista previa. Ya puedes confirmar la carga desde la plataforma.')
+      notify(
+        documentMode
+          ? 'Cambios guardados en el documento.'
+          : 'Cambios guardados en la vista previa. Ya puedes confirmar la carga desde la plataforma.',
+      )
     } catch (error) {
       fail(error)
     } finally {
@@ -1008,7 +1023,11 @@ function App() {
       if (ctrl && k === 'o') {
         e.preventDefault()
         if (previewMode) {
-          notify('Estás editando una vista previa. Guarda los cambios y cerrá esta pestaña.')
+          notify(
+            documentMode
+              ? 'Estás editando un documento. Guarda los cambios y cerrá esta pestaña.'
+              : 'Estás editando una vista previa. Guarda los cambios y cerrá esta pestaña.',
+          )
           return
         }
         file.current?.click()
@@ -1227,7 +1246,9 @@ function App() {
             </div>
             {previewMode && (
               <span className="previewBadge" title="Cambios sin guardar se pierden al cerrar">
-                Vista previa · guardá para conservar los cambios
+                {documentMode
+                  ? 'Documento · guardá para conservar los cambios'
+                  : 'Vista previa · guardá para conservar los cambios'}
               </span>
             )}
             <div className="grow" />
@@ -1270,11 +1291,19 @@ function App() {
             <div className="popover export">
               <button
                 className="primary"
-                title={previewMode ? 'Guardar en la vista previa (Ctrl+S)' : 'Exportar PDF (Ctrl+S)'}
+                title={
+                  previewMode
+                    ? documentMode
+                      ? 'Guardar documento (Ctrl+S)'
+                      : 'Guardar en la vista previa (Ctrl+S)'
+                    : 'Exportar PDF (Ctrl+S)'
+                }
                 onClick={() => previewMode ? void savePreview() : download()}
               >
                 {previewMode ? <Save /> : <Download />}
-                <span>{previewMode ? 'Guardar en preview' : 'Exportar PDF'}</span>
+                <span>
+                  {previewMode ? (documentMode ? 'Guardar documento' : 'Guardar en preview') : 'Exportar PDF'}
+                </span>
               </button>
               <button className="primary" title="Otras opciones de guardado" onClick={() => toggle('save')}>
                 <ChevronDown />

@@ -1,4 +1,4 @@
-"""Pruebas de la integración de vista previa con la plataforma C-A-B."""
+"""Pruebas de la integración de vista previa y documentos finales con la plataforma C-A-B."""
 
 import base64
 import hashlib
@@ -69,8 +69,33 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(payload["getUrl"], "https://r2.example/get")
         self.assertIsNone(editor._preview_token_valido(valido + "x"))
         self.assertIsNone(editor._preview_token_valido(_token(exp=int(time.time() * 1000) - 1)))
-        self.assertIsNone(editor._preview_token_valido(_token(key="documentos/x.pdf")))
         self.assertIsNone(editor._preview_token_valido(_token(get_url="ftp://r2.example/get")))
+
+    def test_acepta_tokens_de_documento_final(self):
+        claves = (
+            "documentos/123e4567-e89b-12d3-a456-426614174000.pdf",
+            "1797026626267-Guion_Video_Clusteres.pdf",
+            "1797004272887-Caña-de-azúcar.pdf",
+            "documentos/FINAL.PDF",
+        )
+        for clave in claves:
+            with self.subTest(key=clave):
+                payload = editor._preview_token_valido(_token(key=clave))
+                self.assertIsNotNone(payload)
+                self.assertEqual(payload["key"], clave)
+
+    def test_rechaza_claves_pdf_invalidas(self):
+        claves = (
+            "",
+            "documentos/123e4567-e89b-12d3-a456-426614174000",
+            "documentos/123e4567-e89b-12d3-a456-426614174000.txt",
+            "/documentos/123e4567-e89b-12d3-a456-426614174000.pdf",
+            "../secretos/final.pdf",
+            "documentos/../final.pdf",
+        )
+        for clave in claves:
+            with self.subTest(key=clave):
+                self.assertIsNone(editor._preview_token_valido(_token(key=clave)))
 
     def test_sirve_el_pdf_desde_la_url_firmada(self):
         token = _token()
@@ -101,6 +126,24 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(req.full_url, "https://r2.example/put")
         self.assertEqual(req.get_method(), "PUT")
         self.assertEqual(req.data, b"%PDF-1.4 editado")
+
+    def test_guarda_el_pdf_editado_con_token_de_documento_final(self):
+        key = "documentos/123e4567-e89b-12d3-a456-426614174000.pdf"
+        token = _token(key=key)
+        with patch.object(editor.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = FakeResponse(b"{}", 200, "application/json")
+            res = self.client.post(
+                f"/api/preview/save?token={token}",
+                headers=self.headers,
+                data=b"%PDF-1.4 documento final",
+                content_type="application/pdf",
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json(), {"ok": True, "key": key})
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "https://r2.example/put")
+        self.assertEqual(req.get_method(), "PUT")
+        self.assertEqual(req.data, b"%PDF-1.4 documento final")
 
     def test_rechaza_tokens_ausentes_y_pdfs_invalidos(self):
         self.assertEqual(

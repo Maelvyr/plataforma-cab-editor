@@ -7,9 +7,10 @@
 > El código de esta instancia es público para cumplir con las obligaciones de
 > código fuente derivadas de PyMuPDF (AGPL o licencia comercial).
 >
-> El flujo integrado abre un PDF de vista previa con un token temporal firmado
-> por la plataforma, permite editarlo y guardar la versión en el mismo preview
-> (sin publicarla en `documentos`). Ver [Integración con la plataforma](#integración-con-la-plataforma).
+> El flujo integrado abre un PDF de vista previa o un documento final con un
+> token temporal firmado por la plataforma, permite editarlo y guardar la
+> versión en el mismo objeto firmado. Ver
+> [Integración con la plataforma](#integración-con-la-plataforma).
 
 
 Edita texto e imágenes, organiza páginas, rellena formularios y exporta a PDF, Word, Excel, PNG, JPG o texto. Pliego abre en el navegador y procesa el PDF en tu equipo. Incluye dos documentos de ejemplo y OCR en español e inglés.
@@ -108,11 +109,16 @@ Plataforma C-A-B:
 
 - La plataforma abre el editor en una pestaña nueva con un `previewToken`
   firmado (HMAC) que incluye la clave del preview y URLs firmadas de Cloudflare
-  R2 para leer y reemplazar el PDF. El PDF nunca se expone sin token.
+  R2 para leer y reemplazar el PDF. El PDF nunca se expone sin token. Para
+  editar un documento final, la plataforma agrega `modo=documento` con un token
+  firmado cuya clave es la del documento (`documentos/<uuid>.pdf` o una clave
+  PDF plana heredada).
 - El frontend pide el PDF a `/api/preview/pdf` y el backend valida el token y lo
   descarga de R2. **Guardar en preview** (Ctrl+S) sube el PDF editado a la URL
   firmada de escritura del mismo objeto de preview. No se escribe en la tabla
-  `documentos` hasta que la directiva confirme la carga en la plataforma.
+  `documentos` hasta que la directiva confirme la carga en la plataforma. En
+  modo documento el botón se llama **Guardar documento** y guarda en el mismo
+  objeto final firmado, sin copia ni respaldo.
 - `PLIEGO_PREVIEW_ONLY=1` obliga a que todas las APIs del editor requieran un
   token de preview válido. El editor también funciona como app local si esa
   variable no está definida.
